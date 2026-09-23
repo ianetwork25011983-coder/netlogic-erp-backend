@@ -22,6 +22,9 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "django.contrib.humanize",
+    # Índices GIN/BRIN y lookups propios de PostgreSQL (trigram, unaccent).
+    # El ERP corre exclusivamente sobre PostgreSQL 15+.
+    "django.contrib.postgres",
     # Terceros
     "rest_framework",
     "rest_framework_simplejwt",

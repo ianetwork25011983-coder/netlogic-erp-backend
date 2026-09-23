@@ -17,8 +17,10 @@ Decisiones de diseño:
   configurables a mano en esta fase. El Módulo 5 (IA de Inventario, fase
   posterior) los podrá sugerir/sobreescribir por depósito.
 """
+from django.contrib.postgres.indexes import GinIndex
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import Q
 
 
 class Marca(models.Model):
@@ -181,6 +183,22 @@ class Producto(models.Model):
         indexes = [
             models.Index(fields=["empresa", "sku"]),
             models.Index(fields=["empresa", "codigo_barras"]),
+            # Búsqueda del POS: `SearchFilter` genera
+            # `codigo ILIKE '%x%' OR nombre ILIKE '%x%' OR ...`, que sobre
+            # btree degenera en seq scan de todo el catálogo. El GIN
+            # multicolumna con gin_trgm_ops indexa los trigramas de las
+            # cuatro columnas y el planner lo usa para cualquier subconjunto.
+            GinIndex(
+                fields=["codigo", "nombre", "sku", "codigo_barras"],
+                opclasses=["gin_trgm_ops"] * 4,
+                name="idx_producto_busqueda_trgm",
+            ),
+            # Listados y reportes filtran casi siempre por productos activos.
+            models.Index(
+                fields=["empresa", "nombre"],
+                condition=Q(active=True),
+                name="idx_producto_activo_nombre",
+            ),
         ]
 
     def __str__(self):

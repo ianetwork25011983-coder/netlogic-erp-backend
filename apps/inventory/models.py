@@ -16,6 +16,7 @@ Arquitectura de costeo:
   no se crean capas: el costo promedio ponderado se recalcula directo en
   `StockBalance.costo_promedio_pyg`.
 """
+from django.contrib.postgres.indexes import BrinIndex
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
@@ -215,6 +216,10 @@ class MovimientoInventario(models.Model):
                 fields=["documento_tipo", "documento_referencia"],
                 name="idx_movinv_documento",
             ),
+            # Reportes por rango de fecha sobre todo el Kardex. BRIN se
+            # apoya en que la tabla es append-only y `fecha` crece con el
+            # orden físico de las filas.
+            BrinIndex(fields=["fecha"], pages_per_range=64, name="idx_movinv_fecha_brin"),
         ]
 
     def __str__(self):

@@ -393,9 +393,20 @@ class InventoryService:
         from django.db.models import Sum
 
         saldos = StockBalance.objects.filter(producto=producto, deposito=deposito)
+
         if bloquear:
-            saldos = saldos.select_for_update()
-        cantidad_balance = saldos.aggregate(total=Sum("cantidad"))["total"] or Decimal("0")
+            # OJO: `select_for_update().aggregate(...)` NO bloquea nada.
+            # Django descarta el FOR UPDATE al compilar una consulta
+            # agregada (PostgreSQL tampoco lo admite junto a funciones de
+            # agregación) y la query sale como un SUM común. Hay que
+            # materializar las filas —eso sí emite FOR UPDATE— y sumar
+            # sobre ellas. Son pocas: una por lote del producto en ese
+            # depósito.
+            cantidad_balance = sum(
+                (s.cantidad for s in saldos.select_for_update()), Decimal("0")
+            )
+        else:
+            cantidad_balance = saldos.aggregate(total=Sum("cantidad"))["total"] or Decimal("0")
 
         reservado = StockReserva.objects.filter(
             producto=producto, deposito=deposito, active=True
