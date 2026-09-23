@@ -19,6 +19,7 @@ Ningún documento descuenta/repone stock directamente: eso lo hace
 """
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import Q
 
 
 class SecuenciaDocumento(models.Model):
@@ -138,6 +139,19 @@ class DocumentoVenta(models.Model):
         indexes = [
             models.Index(fields=["empresa", "tipo_documento", "-fecha_emision"]),
             models.Index(fields=["cliente", "-fecha_emision"]),
+            # Cuentas por cobrar: las consultas de saldo del cliente y los
+            # reportes de vencimientos solo miran facturas con saldo > 0,
+            # que son una fracción del total histórico. Un índice parcial
+            # se mantiene chico aunque la tabla crezca por años.
+            models.Index(
+                fields=["cliente", "fecha_vencimiento"],
+                condition=Q(saldo_pendiente__gt=0),
+                name="idx_docventa_por_cobrar",
+            ),
+            models.Index(
+                fields=["empresa", "estado", "-fecha_emision"],
+                name="idx_docventa_empresa_estado",
+            ),
         ]
 
     def __str__(self):

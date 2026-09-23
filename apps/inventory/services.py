@@ -49,7 +49,36 @@ def _round_cost(value: Decimal) -> Decimal:
     return Decimal(value).quantize(COST_QUANTIZE, rounding=ROUND_HALF_UP)
 
 
+def _validar_cantidad(cantidad) -> Decimal:
+    """
+    Normaliza la cantidad a Decimal y rechaza valores no positivos.
+
+    `Decimal(str(...))` en vez de `Decimal(...)` porque un float que llegue
+    desde JSON (`2.1`) se convertiría en `2.100000000000000088817841970...`
+    y contaminaría el Kardex con una cantidad que no es la que se pidió.
+    """
+    cantidad = Decimal(str(cantidad))
+    if cantidad <= 0:
+        raise InventoryError("La cantidad de un movimiento debe ser mayor a cero.")
+    return cantidad
+
+
 class InventoryService:
+    @staticmethod
+    def _validar_lote(producto, lote):
+        """
+        Un lote ajeno al producto cruzaría dos Kardex distintos; un producto
+        con control de lote sin lote indicado deja stock sin trazabilidad.
+        """
+        if lote is not None and lote.producto_id != producto.pk:
+            raise InventoryError(
+                f"El lote {lote.numero_lote} no pertenece al producto {producto.codigo}."
+            )
+        if producto.controla_lote and lote is None:
+            raise InventoryError(
+                f"{producto.codigo} se controla por lote: indique el lote del movimiento."
+            )
+
     @staticmethod
     def _get_or_create_balance(producto, deposito, lote):
         balance, _ = StockBalance.objects.select_for_update().get_or_create(
@@ -170,9 +199,14 @@ class InventoryService:
                 f"{producto} es de tipo {producto.tipo} y no maneja stock."
             )
 
+        cantidad = _validar_cantidad(cantidad)
+        cls._validar_lote(producto, lote)
+
         costo_unitario_pyg = _round_cost(
             CurrencyService.convert_to_base(Decimal(costo_unitario), moneda_costo_code, fecha_valorizacion)
         )
+        if costo_unitario_pyg < 0:
+            raise InventoryError("El costo unitario de una entrada no puede ser negativo.")
 
         movimiento = cls._crear_movimiento(
             producto=producto, deposito=deposito, tipo_movimiento=MovimientoInventario.TIPO_ENTRADA,
@@ -182,7 +216,7 @@ class InventoryService:
             usuario=usuario, lote=lote, ubicacion=ubicacion, documento_tipo=documento_tipo,
             documento_referencia=documento_referencia, observaciones=observaciones,
         )
-        balance = cls._aplicar_entrada_costo(producto, deposito, lote, Decimal(cantidad), costo_unitario_pyg, movimiento)
+        balance = cls._aplicar_entrada_costo(producto, deposito, lote, cantidad, costo_unitario_pyg, movimiento)
         movimiento.saldo_cantidad_posterior = balance.cantidad
         movimiento.saldo_valor_posterior_pyg = _round_pyg(balance.valor_total_pyg)
         movimiento.save(update_fields=["saldo_cantidad_posterior", "saldo_valor_posterior_pyg"])
@@ -199,7 +233,8 @@ class InventoryService:
                 f"{producto} es de tipo {producto.tipo} y no maneja stock."
             )
 
-        cantidad = Decimal(cantidad)
+        cantidad = _validar_cantidad(cantidad)
+        cls._validar_lote(producto, lote)
         costo_unitario_pyg, costo_total_pyg = cls._calcular_costo_salida(producto, deposito, lote, cantidad)
 
         balance = cls._get_or_create_balance(producto, deposito, lote)
@@ -220,11 +255,22 @@ class InventoryService:
         cls, *, producto, deposito_origen, deposito_destino, cantidad, usuario,
         lote=None, ubicacion_destino=None, documento_tipo="", documento_referencia="", observaciones="",
     ):
+        if not producto.descuenta_stock:
+            raise ProductoNoDescuentaStockError(
+                f"{producto} es de tipo {producto.tipo} y no maneja stock."
+            )
         if deposito_origen.pk == deposito_destino.pk:
             raise InventoryError("El depósito de origen y destino no pueden ser el mismo.")
 
-        cantidad = Decimal(cantidad)
+        cantidad = _validar_cantidad(cantidad)
+        cls._validar_lote(producto, lote)
         grupo = uuid.uuid4()
+
+        # Los saldos se bloquean SIEMPRE en el mismo orden (por pk de depósito)
+        # antes de tocarlos: si no, una transferencia A->B y otra B->A
+        # simultáneas se bloquean mutuamente (deadlock).
+        for dep in sorted((deposito_origen, deposito_destino), key=lambda d: d.pk):
+            cls._get_or_create_balance(producto, dep, lote)
 
         costo_unitario_pyg, costo_total_pyg = cls._calcular_costo_salida(producto, deposito_origen, lote, cantidad)
 
@@ -266,9 +312,10 @@ class InventoryService:
         Si es positivo y no se indica costo manual, se usa el costo
         promedio actual del producto en ese depósito.
         """
-        cantidad_ajuste = Decimal(cantidad_ajuste)
+        cantidad_ajuste = Decimal(str(cantidad_ajuste))
         if cantidad_ajuste == 0:
             raise InventoryError("La cantidad de ajuste no puede ser cero.")
+        cls._validar_lote(producto, lote)
 
         if cantidad_ajuste > 0:
             balance_actual = cls._get_or_create_balance(producto, deposito, lote)
@@ -330,12 +377,26 @@ class InventoryService:
     # Reservas de stock (Módulo 8 - Pedidos Web)
     # ------------------------------------------------------------------
     @staticmethod
-    def cantidad_disponible_venta(producto, deposito):
-        """Saldo físico menos reservas activas = lo que realmente se puede vender."""
+    def cantidad_disponible_venta(producto, deposito, *, bloquear=False):
+        """
+        Saldo físico menos reservas activas = lo que realmente se puede vender.
+
+        Suma TODOS los saldos del producto en el depósito, con lote y sin
+        lote: un producto con control de lote solo tiene filas por lote, y
+        filtrar por `lote=None` daba disponible 0 mientras las reservas sí
+        se contaban, devolviendo disponibilidad negativa.
+
+        Con `bloquear=True` toma `select_for_update()` sobre esos saldos,
+        para que dos reservas simultáneas del mismo producto se serialicen
+        en lugar de aprobar ambas sobre el mismo stock (sobreventa).
+        """
         from django.db.models import Sum
 
-        balance = StockBalance.objects.filter(producto=producto, deposito=deposito, lote=None).first()
-        cantidad_balance = balance.cantidad if balance else Decimal("0")
+        saldos = StockBalance.objects.filter(producto=producto, deposito=deposito)
+        if bloquear:
+            saldos = saldos.select_for_update()
+        cantidad_balance = saldos.aggregate(total=Sum("cantidad"))["total"] or Decimal("0")
+
         reservado = StockReserva.objects.filter(
             producto=producto, deposito=deposito, active=True
         ).aggregate(total=Sum("cantidad"))["total"] or Decimal("0")
@@ -345,7 +406,10 @@ class InventoryService:
     @transaction.atomic
     def reservar_stock(cls, *, producto, deposito, cantidad, referencia_tipo, referencia_id):
         cantidad = Decimal(cantidad)
-        disponible = cls.cantidad_disponible_venta(producto, deposito)
+        if cantidad <= 0:
+            raise InventoryError("La cantidad a reservar debe ser mayor a cero.")
+
+        disponible = cls.cantidad_disponible_venta(producto, deposito, bloquear=True)
         if disponible < cantidad:
             raise InsufficientStockError(producto, deposito, disponible, cantidad)
 
@@ -376,7 +440,11 @@ class InventoryService:
 
     @staticmethod
     def get_valorizacion(empresa=None, deposito=None, categoria=None):
-        qs = StockBalance.objects.select_related("producto", "deposito").filter(cantidad__gt=0)
+        qs = (
+            StockBalance.objects.select_related("producto", "deposito")
+            .filter(cantidad__gt=0)
+            .order_by("producto__codigo", "deposito_id")
+        )
         if empresa is not None:
             qs = qs.filter(producto__empresa=empresa)
         if deposito is not None:
@@ -384,3 +452,27 @@ class InventoryService:
         if categoria is not None:
             qs = qs.filter(producto__categoria=categoria)
         return qs
+
+    @staticmethod
+    def get_valor_total_inventario(saldos_qs):
+        """
+        Suma cantidad * costo_promedio en la base.
+
+        Antes el total se calculaba iterando el queryset completo en Python:
+        con un catálogo grande eso trae cada fila de saldo a memoria solo
+        para sumar un número.
+        """
+        from django.db.models import DecimalField, F, Sum
+        from django.db.models.functions import Coalesce
+
+        total = saldos_qs.aggregate(
+            total=Coalesce(
+                Sum(
+                    F("cantidad") * F("costo_promedio_pyg"),
+                    output_field=DecimalField(max_digits=24, decimal_places=6),
+                ),
+                Decimal("0"),
+                output_field=DecimalField(max_digits=24, decimal_places=6),
+            )
+        )["total"]
+        return _round_pyg(total)

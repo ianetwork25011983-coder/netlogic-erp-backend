@@ -1,8 +1,8 @@
-from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts.scoping import EmpresaScopedQuerysetMixin, get_scoped_object
 from apps.companies.models import Deposito, Empresa, PuntoVenta, Sucursal
 from apps.customers.models import Cliente
 from apps.pricing.models import ListaPrecio
@@ -18,7 +18,7 @@ from .serializers import (
 from .services import OrderError, OrderService
 
 
-class PedidoWebViewSet(viewsets.ReadOnlyModelViewSet):
+class PedidoWebViewSet(EmpresaScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """Lectura: los pedidos se crean exclusivamente vía OrderService.crear_pedido()."""
 
     queryset = PedidoWeb.objects.select_related(
@@ -27,13 +27,6 @@ class PedidoWebViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = PedidoWebSerializer
     permission_classes = [permissions.IsAuthenticated]
     filterset_fields = ["estado", "cliente"]
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        if not user.is_superuser:
-            qs = qs.filter(empresa=user.empresa)
-        return qs
 
 
 class CrearPedidoWebView(APIView):
@@ -46,11 +39,14 @@ class CrearPedidoWebView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        empresa = get_object_or_404(Empresa, pk=data["empresa"])
-        sucursal = get_object_or_404(Sucursal, pk=data["sucursal"])
-        cliente = get_object_or_404(Cliente, pk=data["cliente"])
-        lista_precio = get_object_or_404(ListaPrecio, pk=data["lista_precio"])
-        deposito_reserva = get_object_or_404(Deposito, pk=data["deposito_reserva"])
+        user = request.user
+        empresa = get_scoped_object(Empresa, user, data["empresa"])
+        sucursal = get_scoped_object(Sucursal, user, data["sucursal"], empresa=empresa)
+        cliente = get_scoped_object(Cliente, user, data["cliente"], empresa=empresa)
+        lista_precio = get_scoped_object(ListaPrecio, user, data["lista_precio"], empresa=empresa)
+        deposito_reserva = get_scoped_object(
+            Deposito, user, data["deposito_reserva"], sucursal__empresa=empresa
+        )
 
         try:
             pedido = OrderService.crear_pedido(
@@ -65,8 +61,7 @@ class CrearPedidoWebView(APIView):
 
 
 def _get_scoped_pedido(request, pedido_id):
-    qs = PedidoWeb.objects.all() if request.user.is_superuser else PedidoWeb.objects.filter(empresa=request.user.empresa)
-    return get_object_or_404(qs, pk=pedido_id)
+    return get_scoped_object(PedidoWeb, request.user, pedido_id)
 
 
 class AprobarPedidoView(APIView):
@@ -133,7 +128,9 @@ class FacturarPedidoView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         pedido = _get_scoped_pedido(request, pedido_id)
-        punto_venta = get_object_or_404(PuntoVenta, pk=data["punto_venta"])
+        punto_venta = get_scoped_object(
+            PuntoVenta, request.user, data["punto_venta"], sucursal__empresa=pedido.empresa
+        )
         try:
             pedido = OrderService.facturar_pedido(
                 pedido, punto_venta=punto_venta, usuario=request.user, condicion_venta=data["condicion_venta"]

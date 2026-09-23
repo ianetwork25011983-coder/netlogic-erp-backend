@@ -2,10 +2,11 @@ import datetime
 from io import BytesIO
 
 from django.http import HttpResponse
-from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from apps.accounts.scoping import EmpresaScopedQuerysetMixin, get_scoped_object
 
 from .pdf import generar_factura_pdf
 from .services import ReportService
@@ -42,10 +43,10 @@ class KardexExcelView(APIView):
         if not producto_id:
             return Response({"detail": "El parámetro 'producto' es obligatorio."}, status=status.HTTP_400_BAD_REQUEST)
 
-        producto = get_object_or_404(Producto, pk=producto_id)
+        producto = get_scoped_object(Producto, request.user, producto_id)
         deposito = None
         if request.query_params.get("deposito"):
-            deposito = get_object_or_404(Deposito, pk=request.query_params["deposito"])
+            deposito = get_scoped_object(Deposito, request.user, request.query_params["deposito"])
 
         wb = ReportService.kardex_excel(producto, deposito=deposito)
         return _excel_response(wb, f"kardex_{producto.codigo}.xlsx")
@@ -60,7 +61,7 @@ class InventarioValorizadoExcelView(APIView):
         empresa = request.user.empresa
         deposito = None
         if request.query_params.get("deposito"):
-            deposito = get_object_or_404(Deposito, pk=request.query_params["deposito"])
+            deposito = get_scoped_object(Deposito, request.user, request.query_params["deposito"])
 
         wb = ReportService.inventario_valorizado_excel(empresa, deposito=deposito)
         return _excel_response(wb, "inventario_valorizado.xlsx")
@@ -115,8 +116,7 @@ class FacturaPdfView(APIView):
     def get(self, request, documento_id):
         from apps.billing.models import DocumentoVenta
 
-        qs = DocumentoVenta.objects.all() if request.user.is_superuser else DocumentoVenta.objects.filter(empresa=request.user.empresa)
-        documento = get_object_or_404(qs, pk=documento_id)
+        documento = get_scoped_object(DocumentoVenta, request.user, documento_id)
 
         pdf_bytes = generar_factura_pdf(documento)
         response = HttpResponse(pdf_bytes, content_type="application/pdf")

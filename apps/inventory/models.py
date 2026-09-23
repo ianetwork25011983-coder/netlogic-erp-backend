@@ -18,6 +18,7 @@ Arquitectura de costeo:
 """
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import Q
 
 
 class Ubicacion(models.Model):
@@ -104,6 +105,15 @@ class CapaCosto(models.Model):
         ordering = ["fecha_ingreso"]
         indexes = [
             models.Index(fields=["producto", "deposito", "lote", "fecha_ingreso"]),
+            # Ruta caliente del costeo: cada salida FIFO/LIFO busca las capas
+            # con saldo. Las capas agotadas nunca se consultan y son la
+            # mayoría en un depósito con rotación, así que el índice parcial
+            # es el que se usa en cada venta.
+            models.Index(
+                fields=["producto", "deposito", "fecha_ingreso"],
+                condition=Q(cantidad_disponible__gt=0),
+                name="idx_capacosto_vigentes",
+            ),
         ]
 
     def __str__(self):
@@ -200,6 +210,11 @@ class MovimientoInventario(models.Model):
             models.Index(fields=["producto", "deposito", "-fecha"]),
             models.Index(fields=["grupo_transferencia"]),
             models.Index(fields=["tipo_movimiento", "-fecha"]),
+            # Trazabilidad inversa: "qué movimientos generó la factura X".
+            models.Index(
+                fields=["documento_tipo", "documento_referencia"],
+                name="idx_movinv_documento",
+            ),
         ]
 
     def __str__(self):

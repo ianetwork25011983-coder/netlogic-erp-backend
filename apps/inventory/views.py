@@ -1,8 +1,13 @@
-from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status, viewsets
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts.scoping import (
+    EmpresaScopedQuerysetMixin,
+    get_scoped_object,
+    get_scoped_object_or_none,
+)
 from apps.companies.models import Deposito
 from apps.products.models import Lote, Producto
 
@@ -22,31 +27,13 @@ from .serializers import (
 from .services import InventoryError, InventoryService
 
 
-class ScopedToEmpresaMixin:
-    empresa_lookup = "producto__empresa"
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        if user.is_superuser:
-            return qs
-        return qs.filter(**{self.empresa_lookup: user.empresa})
-
-
-class UbicacionViewSet(viewsets.ModelViewSet):
+class UbicacionViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Ubicacion.objects.select_related("deposito")
     serializer_class = UbicacionSerializer
     permission_classes = [permissions.IsAuthenticated]
 
-    def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        if not user.is_superuser:
-            qs = qs.filter(deposito__sucursal__empresa=user.empresa)
-        return qs
 
-
-class StockBalanceViewSet(ScopedToEmpresaMixin, viewsets.ReadOnlyModelViewSet):
+class StockBalanceViewSet(EmpresaScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """Saldos actuales — solo lectura: se generan exclusivamente vía InventoryService."""
 
     queryset = StockBalance.objects.select_related("producto", "deposito", "lote")
@@ -55,21 +42,21 @@ class StockBalanceViewSet(ScopedToEmpresaMixin, viewsets.ReadOnlyModelViewSet):
     filterset_fields = ["producto", "deposito"]
 
 
-class StockReservaViewSet(ScopedToEmpresaMixin, viewsets.ReadOnlyModelViewSet):
+class StockReservaViewSet(EmpresaScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     queryset = StockReserva.objects.select_related("producto", "deposito")
     serializer_class = StockReservaSerializer
     permission_classes = [permissions.IsAuthenticated]
     filterset_fields = ["producto", "deposito", "active", "referencia_tipo"]
 
 
-class CapaCostoViewSet(ScopedToEmpresaMixin, viewsets.ReadOnlyModelViewSet):
+class CapaCostoViewSet(EmpresaScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     queryset = CapaCosto.objects.select_related("producto", "deposito", "lote")
     serializer_class = CapaCostoSerializer
     permission_classes = [permissions.IsAuthenticated]
     filterset_fields = ["producto", "deposito"]
 
 
-class MovimientoInventarioViewSet(ScopedToEmpresaMixin, viewsets.ReadOnlyModelViewSet):
+class MovimientoInventarioViewSet(EmpresaScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """Kardex — solo lectura: todo movimiento se crea vía los endpoints de acción de abajo."""
 
     queryset = MovimientoInventario.objects.select_related("producto", "deposito", "lote", "usuario")
@@ -78,9 +65,30 @@ class MovimientoInventarioViewSet(ScopedToEmpresaMixin, viewsets.ReadOnlyModelVi
     filterset_fields = ["producto", "deposito", "tipo_movimiento", "lote"]
 
 
-def _get_scoped_producto(request, producto_id):
-    qs = Producto.objects.all() if request.user.is_superuser else Producto.objects.filter(empresa=request.user.empresa)
-    return get_object_or_404(qs, pk=producto_id)
+class ConsultaPaginator(PageNumberPagination):
+    """
+    Paginación explícita para los endpoints de consulta que no son
+    ViewSets. Sin esto, el Kardex de un producto con años de movimientos
+    y el inventario valorizado de un catálogo grande se serializaban
+    enteros en una sola respuesta.
+    """
+
+    page_size = 100
+    page_size_query_param = "page_size"
+    max_page_size = 1000
+
+
+def _get_producto(request, producto_id):
+    return get_scoped_object(Producto, request.user, producto_id)
+
+
+def _get_deposito(request, deposito_id):
+    return get_scoped_object(Deposito, request.user, deposito_id)
+
+
+def _get_lote(request, lote_id, producto):
+    """El lote debe pertenecer al producto: si no, el Kardex quedaría cruzado."""
+    return get_scoped_object_or_none(Lote, request.user, lote_id, producto=producto)
 
 
 class EntradaInventarioView(APIView):
@@ -93,9 +101,9 @@ class EntradaInventarioView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        producto = _get_scoped_producto(request, data["producto"])
-        deposito = get_object_or_404(Deposito, pk=data["deposito"])
-        lote = get_object_or_404(Lote, pk=data["lote"]) if data.get("lote") else None
+        producto = _get_producto(request, data["producto"])
+        deposito = _get_deposito(request, data["deposito"])
+        lote = _get_lote(request, data.get("lote"), producto)
 
         try:
             movimiento = InventoryService.registrar_entrada(
@@ -121,9 +129,9 @@ class SalidaInventarioView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        producto = _get_scoped_producto(request, data["producto"])
-        deposito = get_object_or_404(Deposito, pk=data["deposito"])
-        lote = get_object_or_404(Lote, pk=data["lote"]) if data.get("lote") else None
+        producto = _get_producto(request, data["producto"])
+        deposito = _get_deposito(request, data["deposito"])
+        lote = _get_lote(request, data.get("lote"), producto)
 
         try:
             movimiento = InventoryService.registrar_salida(
@@ -148,10 +156,10 @@ class TransferenciaInventarioView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        producto = _get_scoped_producto(request, data["producto"])
-        deposito_origen = get_object_or_404(Deposito, pk=data["deposito_origen"])
-        deposito_destino = get_object_or_404(Deposito, pk=data["deposito_destino"])
-        lote = get_object_or_404(Lote, pk=data["lote"]) if data.get("lote") else None
+        producto = _get_producto(request, data["producto"])
+        deposito_origen = _get_deposito(request, data["deposito_origen"])
+        deposito_destino = _get_deposito(request, data["deposito_destino"])
+        lote = _get_lote(request, data.get("lote"), producto)
 
         try:
             mov_salida, mov_entrada = InventoryService.registrar_transferencia(
@@ -182,9 +190,9 @@ class AjusteInventarioView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        producto = _get_scoped_producto(request, data["producto"])
-        deposito = get_object_or_404(Deposito, pk=data["deposito"])
-        lote = get_object_or_404(Lote, pk=data["lote"]) if data.get("lote") else None
+        producto = _get_producto(request, data["producto"])
+        deposito = _get_deposito(request, data["deposito"])
+        lote = _get_lote(request, data.get("lote"), producto)
 
         try:
             movimiento = InventoryService.registrar_ajuste(
@@ -210,9 +218,9 @@ class ConteoFisicoInventarioView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        producto = _get_scoped_producto(request, data["producto"])
-        deposito = get_object_or_404(Deposito, pk=data["deposito"])
-        lote = get_object_or_404(Lote, pk=data["lote"]) if data.get("lote") else None
+        producto = _get_producto(request, data["producto"])
+        deposito = _get_deposito(request, data["deposito"])
+        lote = _get_lote(request, data.get("lote"), producto)
 
         try:
             movimiento = InventoryService.registrar_conteo_fisico(
@@ -238,16 +246,22 @@ class KardexView(APIView):
         if not producto_id:
             return Response({"detail": "El parámetro 'producto' es obligatorio."}, status=status.HTTP_400_BAD_REQUEST)
 
-        producto = _get_scoped_producto(request, producto_id)
-        deposito = None
-        if request.query_params.get("deposito"):
-            deposito = get_object_or_404(Deposito, pk=request.query_params["deposito"])
-        lote = None
-        if request.query_params.get("lote"):
-            lote = get_object_or_404(Lote, pk=request.query_params["lote"])
+        producto = _get_producto(request, producto_id)
+        deposito = _get_deposito(request, request.query_params["deposito"]) if request.query_params.get("deposito") else None
+        lote = _get_lote(request, request.query_params.get("lote"), producto)
 
         movimientos = InventoryService.get_kardex(producto, deposito=deposito, lote=lote)
-        return Response(MovimientoInventarioSerializer(movimientos, many=True).data)
+
+        desde = request.query_params.get("fecha_desde")
+        hasta = request.query_params.get("fecha_hasta")
+        if desde:
+            movimientos = movimientos.filter(fecha__date__gte=desde)
+        if hasta:
+            movimientos = movimientos.filter(fecha__date__lte=hasta)
+
+        paginator = ConsultaPaginator()
+        pagina = paginator.paginate_queryset(movimientos, request, view=self)
+        return paginator.get_paginated_response(MovimientoInventarioSerializer(pagina, many=True).data)
 
 
 class ValorizacionInventarioView(APIView):
@@ -257,11 +271,16 @@ class ValorizacionInventarioView(APIView):
 
     def get(self, request):
         empresa = None if request.user.is_superuser else request.user.empresa
-        deposito = None
-        if request.query_params.get("deposito"):
-            deposito = get_object_or_404(Deposito, pk=request.query_params["deposito"])
+        deposito = _get_deposito(request, request.query_params["deposito"]) if request.query_params.get("deposito") else None
 
         saldos = InventoryService.get_valorizacion(empresa=empresa, deposito=deposito)
-        data = StockBalanceSerializer(saldos, many=True).data
-        total_pyg = sum(s.valor_total_pyg for s in saldos)
-        return Response({"items": data, "valor_total_pyg": total_pyg})
+
+        # El total se agrega en la base sobre el queryset COMPLETO, no sobre
+        # la página: es el valor del inventario, no el de la página actual.
+        total_pyg = InventoryService.get_valor_total_inventario(saldos)
+
+        paginator = ConsultaPaginator()
+        pagina = paginator.paginate_queryset(saldos, request, view=self)
+        respuesta = paginator.get_paginated_response(StockBalanceSerializer(pagina, many=True).data)
+        respuesta.data["valor_total_pyg"] = total_pyg
+        return respuesta

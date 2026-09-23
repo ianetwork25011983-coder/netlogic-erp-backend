@@ -1,7 +1,8 @@
-from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from apps.accounts.scoping import EmpresaScopedQuerysetMixin, get_scoped_object
 
 from apps.companies.models import Deposito, Sucursal
 
@@ -18,18 +19,7 @@ from .serializers import (
 from .services import PurchaseError, PurchaseService
 
 
-class ScopedToEmpresaMixin:
-    empresa_lookup = "empresa"
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        if user.is_superuser:
-            return qs
-        return qs.filter(**{self.empresa_lookup: user.empresa})
-
-
-class SolicitudCompraViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class SolicitudCompraViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = SolicitudCompra.objects.select_related("empresa", "sucursal", "solicitante").prefetch_related("items")
     serializer_class = SolicitudCompraSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -38,7 +28,7 @@ class SolicitudCompraViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
         serializer.save(solicitante=self.request.user)
 
 
-class CotizacionViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class CotizacionViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Cotizacion.objects.select_related("empresa", "proveedor", "moneda", "solicitud").prefetch_related("items")
     serializer_class = CotizacionSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -50,8 +40,7 @@ class CompararCotizacionesView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, solicitud_id):
-        qs = SolicitudCompra.objects.all() if request.user.is_superuser else SolicitudCompra.objects.filter(empresa=request.user.empresa)
-        solicitud = get_object_or_404(qs, pk=solicitud_id)
+        solicitud = get_scoped_object(SolicitudCompra, request.user, solicitud_id)
         return Response(PurchaseService.comparar_cotizaciones(solicitud))
 
 
@@ -61,9 +50,10 @@ class CrearOrdenDesdeCotizacionView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, cotizacion_id):
-        qs = Cotizacion.objects.all() if request.user.is_superuser else Cotizacion.objects.filter(empresa=request.user.empresa)
-        cotizacion = get_object_or_404(qs, pk=cotizacion_id)
-        sucursal = get_object_or_404(Sucursal, pk=request.data.get("sucursal"))
+        cotizacion = get_scoped_object(Cotizacion, request.user, cotizacion_id)
+        sucursal = get_scoped_object(
+            Sucursal, request.user, request.data.get("sucursal"), empresa=cotizacion.empresa
+        )
 
         orden = PurchaseService.crear_orden_desde_cotizacion(
             cotizacion, sucursal, request.user, condiciones_pago=request.data.get("condiciones_pago", "")
@@ -71,8 +61,10 @@ class CrearOrdenDesdeCotizacionView(APIView):
         return Response(OrdenCompraSerializer(orden).data, status=status.HTTP_201_CREATED)
 
 
-class OrdenCompraViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
-    queryset = OrdenCompra.objects.select_related("empresa", "sucursal", "proveedor", "moneda", "usuario").prefetch_related("items")
+class OrdenCompraViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
+    queryset = OrdenCompra.objects.select_related(
+        "empresa", "sucursal", "proveedor", "moneda", "usuario"
+    ).prefetch_related("items__producto")
     permission_classes = [permissions.IsAuthenticated]
 
     def get_serializer_class(self):
@@ -107,9 +99,10 @@ class RecibirOrdenCompraView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        qs = OrdenCompra.objects.all() if request.user.is_superuser else OrdenCompra.objects.filter(empresa=request.user.empresa)
-        orden = get_object_or_404(qs, pk=data["orden_compra"])
-        deposito = get_object_or_404(Deposito, pk=data["deposito"])
+        orden = get_scoped_object(OrdenCompra, request.user, data["orden_compra"])
+        deposito = get_scoped_object(
+            Deposito, request.user, data["deposito"], sucursal__empresa=orden.empresa
+        )
 
         try:
             recepcion = PurchaseService.recibir_orden(
@@ -135,7 +128,7 @@ class RecepcionCompraViewSet(viewsets.ReadOnlyModelViewSet):
         return qs
 
 
-class FacturaProveedorViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class FacturaProveedorViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = FacturaProveedor.objects.select_related("empresa", "proveedor", "orden_compra", "moneda")
     serializer_class = FacturaProveedorSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -149,6 +142,5 @@ class HistorialProveedorView(APIView):
     def get(self, request, proveedor_id):
         from apps.suppliers.models import Proveedor
 
-        qs = Proveedor.objects.all() if request.user.is_superuser else Proveedor.objects.filter(empresa=request.user.empresa)
-        proveedor = get_object_or_404(qs, pk=proveedor_id)
+        proveedor = get_scoped_object(Proveedor, request.user, proveedor_id)
         return Response(PurchaseService.historial_proveedor(proveedor))

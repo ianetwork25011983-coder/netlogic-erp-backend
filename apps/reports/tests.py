@@ -5,7 +5,7 @@ import pytest
 from apps.billing.models import DocumentoVenta
 from apps.billing.services import BillingService
 from apps.inventory.services import InventoryService
-from apps.reports.pdf import generar_factura_pdf
+from apps.reports.pdf import WEASYPRINT_AVAILABLE, generar_factura_pdf
 from apps.reports.services import ReportService
 
 
@@ -59,6 +59,10 @@ class TestReportesExcel:
 
 @pytest.mark.django_db
 class TestFacturaPdf:
+    @pytest.mark.skipif(
+        not WEASYPRINT_AVAILABLE,
+        reason="WeasyPrint necesita las librerías GTK del sistema, que no están instaladas en este entorno.",
+    )
     def test_genera_pdf_valido(self, empresa, sucursal, punto_venta, cliente, producto, user):
         factura = BillingService.emitir_documento(
             empresa=empresa, sucursal=sucursal, punto_venta=punto_venta, tipo_documento=DocumentoVenta.TIPO_FACTURA,

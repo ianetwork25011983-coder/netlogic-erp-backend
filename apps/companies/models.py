@@ -162,3 +162,63 @@ class PuntoVenta(models.Model):
 
     def __str__(self):
         return f"{self.sucursal} - PV {self.codigo}"
+
+
+class Secuencia(models.Model):
+    """
+    Contador correlativo por empresa y clave lógica, para los documentos
+    internos que no llevan numeración fiscal (órdenes de compra,
+    recepciones, pedidos web).
+
+    Reemplaza el cálculo `último id + 1` que usaban Compras y Pedidos, y
+    que tenía dos problemas: dos usuarios creando un documento a la vez
+    leían el mismo último id y generaban el mismo número (violando el
+    `unique` de `numero` con un error 500), y el correlativo seguía al pk
+    global, así que la numeración de una empresa saltaba cada vez que
+    otra empresa creaba documentos.
+
+    La numeración FISCAL (facturas, notas) no usa este modelo: vive en
+    `billing.SecuenciaDocumento`, porque va por punto de venta y timbrado,
+    no por empresa.
+    """
+
+    CLAVE_ORDEN_COMPRA = "OC"
+    CLAVE_RECEPCION = "REC"
+    CLAVE_PEDIDO_WEB = "PED"
+    CLAVE_CHOICES = [
+        (CLAVE_ORDEN_COMPRA, "Orden de Compra"),
+        (CLAVE_RECEPCION, "Recepción de Compra"),
+        (CLAVE_PEDIDO_WEB, "Pedido Web"),
+    ]
+
+    empresa = models.ForeignKey(Empresa, on_delete=models.CASCADE, related_name="secuencias")
+    clave = models.CharField(max_length=10, choices=CLAVE_CHOICES)
+    ultimo_numero = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        verbose_name = "Secuencia"
+        verbose_name_plural = "Secuencias"
+        constraints = [
+            models.UniqueConstraint(fields=["empresa", "clave"], name="unique_secuencia_por_empresa_y_clave")
+        ]
+
+    def __str__(self):
+        return f"{self.empresa} - {self.clave}: {self.ultimo_numero}"
+
+    @classmethod
+    def siguiente(cls, empresa, clave):
+        """
+        Incrementa el contador bajo `select_for_update()` y devuelve el
+        número formateado `CLAVE-EEE-NNNNNN`.
+
+        Debe llamarse dentro de una transacción: el lock se libera al
+        commit, así que si el documento que consume el número falla, el
+        contador vuelve atrás con el rollback y no deja huecos.
+        """
+        from django.db import transaction
+
+        with transaction.atomic():
+            secuencia, _ = cls.objects.select_for_update().get_or_create(empresa=empresa, clave=clave)
+            secuencia.ultimo_numero += 1
+            secuencia.save(update_fields=["ultimo_numero"])
+            return f"{clave}-{empresa.id:03d}-{secuencia.ultimo_numero:06d}"

@@ -1,7 +1,8 @@
-from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from apps.accounts.scoping import EmpresaScopedQuerysetMixin, get_scoped_object
 
 from .models import AperturaCaja, Banco, Caja, CierreCaja, CuentaBancaria, MovimientoBancario, MovimientoCaja
 from .serializers import (
@@ -22,35 +23,17 @@ from .serializers import (
 from .services import TreasuryError, TreasuryService
 
 
-class ScopedToEmpresaMixin:
-    empresa_lookup = "empresa"
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        if user.is_superuser:
-            return qs
-        return qs.filter(**{self.empresa_lookup: user.empresa})
-
-
-class CajaViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class CajaViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Caja.objects.select_related("empresa", "sucursal", "punto_venta")
     serializer_class = CajaSerializer
     permission_classes = [permissions.IsAuthenticated]
 
 
-class AperturaCajaViewSet(viewsets.ReadOnlyModelViewSet):
+class AperturaCajaViewSet(EmpresaScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     queryset = AperturaCaja.objects.select_related("caja", "usuario", "moneda").prefetch_related("movimientos")
     serializer_class = AperturaCajaSerializer
     permission_classes = [permissions.IsAuthenticated]
     filterset_fields = ["caja", "estado"]
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        if not user.is_superuser:
-            qs = qs.filter(caja__empresa=user.empresa)
-        return qs
 
 
 class AbrirCajaView(APIView):
@@ -63,8 +46,8 @@ class AbrirCajaView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        caja = get_object_or_404(Caja, pk=data["caja_id"])
-        moneda = get_object_or_404(Currency, pk=data["moneda_id"])
+        caja = get_scoped_object(Caja, request.user, data["caja_id"])
+        moneda = get_scoped_object(Currency, request.user, data["moneda_id"])
 
         try:
             apertura = TreasuryService.abrir_caja(
@@ -84,7 +67,7 @@ class CerrarCajaView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        apertura = get_object_or_404(AperturaCaja, pk=apertura_id)
+        apertura = get_scoped_object(AperturaCaja, request.user, apertura_id)
         try:
             cierre = TreasuryService.cerrar_caja(
                 apertura, data["monto_contado_efectivo"], request.user, observaciones=data.get("observaciones", "")
@@ -105,8 +88,8 @@ class RegistrarMovimientoCajaView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        apertura = get_object_or_404(AperturaCaja, pk=data["apertura_caja_id"])
-        moneda = get_object_or_404(Currency, pk=data["moneda_id"])
+        apertura = get_scoped_object(AperturaCaja, request.user, data["apertura_caja_id"])
+        moneda = get_scoped_object(Currency, request.user, data["moneda_id"])
 
         try:
             movimiento = TreasuryService.registrar_movimiento(
@@ -129,8 +112,10 @@ class CobroFacturaView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        apertura = get_object_or_404(AperturaCaja, pk=data["apertura_caja_id"])
-        documento = get_object_or_404(DocumentoVenta, pk=data["documento_venta_id"])
+        apertura = get_scoped_object(AperturaCaja, request.user, data["apertura_caja_id"])
+        documento = get_scoped_object(
+            DocumentoVenta, request.user, data["documento_venta_id"], empresa=apertura.caja.empresa
+        )
 
         try:
             movimiento = TreasuryService.registrar_cobro_factura(
@@ -153,8 +138,10 @@ class PagoProveedorView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        apertura = get_object_or_404(AperturaCaja, pk=data["apertura_caja_id"])
-        factura = get_object_or_404(FacturaProveedor, pk=data["factura_proveedor_id"])
+        apertura = get_scoped_object(AperturaCaja, request.user, data["apertura_caja_id"])
+        factura = get_scoped_object(
+            FacturaProveedor, request.user, data["factura_proveedor_id"], empresa=apertura.caja.empresa
+        )
 
         try:
             movimiento = TreasuryService.registrar_pago_proveedor(
@@ -173,13 +160,13 @@ class BancoViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
 
-class CuentaBancariaViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class CuentaBancariaViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = CuentaBancaria.objects.select_related("empresa", "banco", "moneda")
     serializer_class = CuentaBancariaSerializer
     permission_classes = [permissions.IsAuthenticated]
 
 
-class MovimientoBancarioViewSet(viewsets.ReadOnlyModelViewSet):
+class MovimientoBancarioViewSet(EmpresaScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     queryset = MovimientoBancario.objects.select_related("cuenta_bancaria")
     serializer_class = MovimientoBancarioSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -194,7 +181,7 @@ class RegistrarMovimientoBancarioView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        cuenta = get_object_or_404(CuentaBancaria, pk=data["cuenta_bancaria_id"])
+        cuenta = get_scoped_object(CuentaBancaria, request.user, data["cuenta_bancaria_id"])
 
         try:
             movimiento = TreasuryService.registrar_movimiento_bancario(

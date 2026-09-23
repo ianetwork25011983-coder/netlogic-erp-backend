@@ -1,7 +1,12 @@
-from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from apps.accounts.scoping import (
+    EmpresaScopedQuerysetMixin,
+    get_scoped_object,
+    get_scoped_object_or_none,
+)
 
 from .models import Despacho, DespachoDocumento, OrdenPacking, OrdenPicking, Ruta, Transportista, Vehiculo
 from .serializers import (
@@ -20,30 +25,19 @@ from .serializers import (
 from .services import LogisticsError, LogisticsService
 
 
-class ScopedToEmpresaMixin:
-    empresa_lookup = "empresa"
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        if user.is_superuser:
-            return qs
-        return qs.filter(**{self.empresa_lookup: user.empresa})
-
-
-class TransportistaViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class TransportistaViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Transportista.objects.select_related("empresa")
     serializer_class = TransportistaSerializer
     permission_classes = [permissions.IsAuthenticated]
 
 
-class VehiculoViewSet(viewsets.ModelViewSet):
+class VehiculoViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Vehiculo.objects.select_related("transportista")
     serializer_class = VehiculoSerializer
     permission_classes = [permissions.IsAuthenticated]
 
 
-class RutaViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class RutaViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Ruta.objects.select_related("empresa")
     serializer_class = RutaSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -74,13 +68,15 @@ class IniciarPickingView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        pedido = get_object_or_404(PedidoWeb, pk=data["pedido_web_id"])
-        deposito = get_object_or_404(Deposito, pk=data["deposito_id"])
+        pedido = get_scoped_object(PedidoWeb, request.user, data["pedido_web_id"])
+        deposito = get_scoped_object(
+            Deposito, request.user, data["deposito_id"], sucursal__empresa=pedido.empresa
+        )
         usuario_asignado = None
         if data.get("usuario_asignado_id"):
             from apps.accounts.models import User
 
-            usuario_asignado = get_object_or_404(User, pk=data["usuario_asignado_id"])
+            usuario_asignado = get_scoped_object(User, request.user, data["usuario_asignado_id"])
 
         try:
             orden = LogisticsService.iniciar_picking(pedido, deposito, usuario_asignado)
@@ -97,7 +93,7 @@ class CompletarPickingView(APIView):
         serializer = CompletarPickingInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        orden = get_object_or_404(OrdenPicking, pk=orden_picking_id)
+        orden = get_scoped_object(OrdenPicking, request.user, orden_picking_id)
         try:
             orden = LogisticsService.completar_picking(orden, serializer.validated_data["items"], request.user)
         except LogisticsError as exc:
@@ -114,7 +110,7 @@ class CrearPackingView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        orden = get_object_or_404(OrdenPicking, pk=orden_picking_id)
+        orden = get_scoped_object(OrdenPicking, request.user, orden_picking_id)
         try:
             packing = LogisticsService.crear_packing(
                 orden, cantidad_bultos=data["cantidad_bultos"], peso_total_kg=data.get("peso_total_kg"),
@@ -126,7 +122,7 @@ class CrearPackingView(APIView):
         return Response(OrdenPackingSerializer(packing).data, status=status.HTTP_201_CREATED)
 
 
-class DespachoViewSet(ScopedToEmpresaMixin, viewsets.ReadOnlyModelViewSet):
+class DespachoViewSet(EmpresaScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     queryset = Despacho.objects.select_related("empresa", "transportista", "vehiculo", "ruta", "usuario").prefetch_related("documentos")
     serializer_class = DespachoSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -144,10 +140,15 @@ class CrearDespachoView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        empresa = get_object_or_404(Empresa, pk=data["empresa_id"])
-        transportista = get_object_or_404(Transportista, pk=data["transportista_id"])
-        vehiculo = get_object_or_404(Vehiculo, pk=data["vehiculo_id"]) if data.get("vehiculo_id") else None
-        ruta = get_object_or_404(Ruta, pk=data["ruta_id"]) if data.get("ruta_id") else None
+        user = request.user
+        empresa = get_scoped_object(Empresa, user, data["empresa_id"])
+        transportista = get_scoped_object(
+            Transportista, user, data["transportista_id"], empresa=empresa
+        )
+        vehiculo = get_scoped_object_or_none(
+            Vehiculo, user, data.get("vehiculo_id"), transportista=transportista
+        )
+        ruta = get_scoped_object_or_none(Ruta, user, data.get("ruta_id"), empresa=empresa)
         documentos = list(DocumentoVenta.objects.filter(pk__in=data["documentos_venta_ids"]))
 
         despacho = LogisticsService.crear_despacho(
@@ -165,7 +166,7 @@ class RegistrarEntregaView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        despacho_documento = get_object_or_404(DespachoDocumento, pk=despacho_documento_id)
+        despacho_documento = get_scoped_object(DespachoDocumento, request.user, despacho_documento_id)
         resultado = LogisticsService.registrar_entrega(
             despacho_documento, estado_entrega=data["estado_entrega"], usuario=request.user,
             firma_recibido=data.get("firma_recibido", ""), observaciones=data.get("observaciones", ""),

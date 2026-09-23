@@ -31,9 +31,9 @@ class OrderService:
 
     @staticmethod
     def _siguiente_numero(empresa):
-        ultimo = PedidoWeb.objects.filter(empresa=empresa).order_by("-id").first()
-        siguiente = (ultimo.id + 1) if ultimo else 1
-        return f"PED-{empresa.id:03d}-{siguiente:06d}"
+        from apps.companies.models import Secuencia
+
+        return Secuencia.siguiente(empresa, Secuencia.CLAVE_PEDIDO_WEB)
 
     @staticmethod
     def _registrar_historial(pedido, estado_anterior, estado_nuevo, usuario=None, nota=""):
@@ -136,8 +136,16 @@ class OrderService:
             return pedido
 
         if cupon_obj:
-            cupon_obj.usos_actuales += 1
-            cupon_obj.save(update_fields=["usos_actuales"])
+            # El contador se incrementa sobre la fila bloqueada: sin el lock,
+            # dos pedidos simultáneos con el mismo cupón leen el mismo valor
+            # y lo usan más veces de las permitidas.
+            from apps.pricing.models import Cupon
+
+            bloqueado = Cupon.objects.select_for_update().get(pk=cupon_obj.pk)
+            if bloqueado.usos_maximos and bloqueado.usos_actuales >= bloqueado.usos_maximos:
+                raise OrderError(f"El cupón {bloqueado.codigo} ya agotó sus usos disponibles.")
+            bloqueado.usos_actuales += 1
+            bloqueado.save(update_fields=["usos_actuales"])
 
         estado_anterior = pedido.estado
         pedido.estado = PedidoWeb.ESTADO_VALIDADO
@@ -207,6 +215,10 @@ class OrderService:
     @classmethod
     @transaction.atomic
     def facturar_pedido(cls, pedido, *, punto_venta, usuario, condicion_venta="CONTADO"):
+        # El estado se relee bajo lock: dos llamadas simultáneas al endpoint
+        # veían ambas EN_PICKING y emitían dos facturas por el mismo pedido,
+        # descontando el stock dos veces.
+        pedido = PedidoWeb.objects.select_for_update().get(pk=pedido.pk)
         if pedido.estado != PedidoWeb.ESTADO_EN_PICKING:
             raise OrderError(f"Solo se puede facturar un pedido EN_PICKING (estado actual: {pedido.estado}).")
 

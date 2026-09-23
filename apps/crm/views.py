@@ -1,7 +1,8 @@
-from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from apps.accounts.scoping import EmpresaScopedQuerysetMixin, get_scoped_object
 
 from .models import Contacto, EtapaPipeline, Interaccion, Oportunidad, Prospecto
 from .serializers import (
@@ -16,18 +17,7 @@ from .serializers import (
 from .services import CRMError, CRMService
 
 
-class ScopedToEmpresaMixin:
-    empresa_lookup = "empresa"
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        if user.is_superuser:
-            return qs
-        return qs.filter(**{self.empresa_lookup: user.empresa})
-
-
-class ProspectoViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class ProspectoViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Prospecto.objects.select_related("empresa", "responsable", "cliente_convertido").prefetch_related("contactos")
     serializer_class = ProspectoSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -44,12 +34,11 @@ class ConvertirProspectoView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        qs = Prospecto.objects.all() if request.user.is_superuser else Prospecto.objects.filter(empresa=request.user.empresa)
-        prospecto = get_object_or_404(qs, pk=prospecto_id)
+        prospecto = get_scoped_object(Prospecto, request.user, prospecto_id)
 
         from apps.currencies.models import Currency
 
-        moneda = get_object_or_404(Currency, pk=data["moneda_default_id"])
+        moneda = get_scoped_object(Currency, request.user, data["moneda_default_id"])
 
         try:
             cliente = CRMService.convertir_prospecto_a_cliente(
@@ -64,19 +53,19 @@ class ConvertirProspectoView(APIView):
         return Response(ClienteSerializer(cliente).data, status=status.HTTP_201_CREATED)
 
 
-class ContactoViewSet(viewsets.ModelViewSet):
+class ContactoViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Contacto.objects.select_related("cliente", "prospecto")
     serializer_class = ContactoSerializer
     permission_classes = [permissions.IsAuthenticated]
 
 
-class EtapaPipelineViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class EtapaPipelineViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = EtapaPipeline.objects.select_related("empresa")
     serializer_class = EtapaPipelineSerializer
     permission_classes = [permissions.IsAuthenticated]
 
 
-class OportunidadViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class OportunidadViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Oportunidad.objects.select_related("empresa", "cliente", "prospecto", "etapa_pipeline", "moneda", "responsable")
     serializer_class = OportunidadSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -93,9 +82,10 @@ class MoverEtapaOportunidadView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        qs = Oportunidad.objects.all() if request.user.is_superuser else Oportunidad.objects.filter(empresa=request.user.empresa)
-        oportunidad = get_object_or_404(qs, pk=oportunidad_id)
-        etapa = get_object_or_404(EtapaPipeline, pk=data["etapa_pipeline_id"])
+        oportunidad = get_scoped_object(Oportunidad, request.user, oportunidad_id)
+        etapa = get_scoped_object(
+            EtapaPipeline, request.user, data["etapa_pipeline_id"], empresa=oportunidad.empresa
+        )
 
         oportunidad = CRMService.mover_oportunidad_etapa(oportunidad, etapa, data.get("motivo_perdida", ""))
         return Response(OportunidadSerializer(oportunidad).data)
@@ -113,7 +103,7 @@ class PipelineResumenView(APIView):
         return Response(CRMService.pipeline_resumen(empresa))
 
 
-class InteraccionViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class InteraccionViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Interaccion.objects.select_related("empresa", "cliente", "prospecto", "oportunidad", "usuario")
     serializer_class = InteraccionSerializer
     permission_classes = [permissions.IsAuthenticated]

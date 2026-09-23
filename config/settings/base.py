@@ -107,6 +107,11 @@ DATABASES = {
         "HOST": config("DB_HOST", default="localhost"),
         "PORT": config("DB_PORT", default="5432"),
         "CONN_MAX_AGE": 60,
+        # Con CONN_MAX_AGE > 0 Django reutiliza la conexión entre requests.
+        # Sin el health check, una conexión que el servidor cerró de su lado
+        # (timeout, failover, reinicio de PgBouncer) se reutiliza igual y el
+        # primer request que la toma falla con InterfaceError.
+        "CONN_HEALTH_CHECKS": True,
     }
 }
 

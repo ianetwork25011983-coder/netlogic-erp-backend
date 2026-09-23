@@ -1,7 +1,8 @@
-from django.shortcuts import get_object_or_404
 from rest_framework import permissions, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from apps.accounts.scoping import EmpresaScopedQuerysetMixin, get_scoped_object
 
 from .models import Alerta, EjecucionRegla, ReglaAutomatizacion
 from .serializers import (
@@ -14,25 +15,14 @@ from .serializers import (
 from .services import RuleEngineService
 
 
-class ScopedToEmpresaMixin:
-    empresa_lookup = "empresa"
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        if user.is_superuser:
-            return qs
-        return qs.filter(**{self.empresa_lookup: user.empresa})
-
-
-class ReglaAutomatizacionViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class ReglaAutomatizacionViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = ReglaAutomatizacion.objects.select_related("empresa")
     serializer_class = ReglaAutomatizacionSerializer
     permission_classes = [permissions.IsAuthenticated]
     filterset_fields = ["tipo_entidad", "evaluar_en", "accion", "active"]
 
 
-class AlertaViewSet(ScopedToEmpresaMixin, viewsets.ReadOnlyModelViewSet):
+class AlertaViewSet(EmpresaScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     queryset = Alerta.objects.select_related("empresa", "regla")
     serializer_class = AlertaSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -43,14 +33,13 @@ class MarcarAlertaLeidaView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, alerta_id):
-        qs = Alerta.objects.all() if request.user.is_superuser else Alerta.objects.filter(empresa=request.user.empresa)
-        alerta = get_object_or_404(qs, pk=alerta_id)
+        alerta = get_scoped_object(Alerta, request.user, alerta_id)
         alerta.leida = True
         alerta.save(update_fields=["leida"])
         return Response(AlertaSerializer(alerta).data)
 
 
-class EjecucionReglaViewSet(viewsets.ReadOnlyModelViewSet):
+class EjecucionReglaViewSet(EmpresaScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     queryset = EjecucionRegla.objects.select_related("regla")
     serializer_class = EjecucionReglaSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -74,7 +63,7 @@ class EvaluarProductoView(APIView):
 
         serializer = EvaluarProductoInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        producto = get_object_or_404(Producto, pk=serializer.validated_data["producto_id"])
+        producto = get_scoped_object(Producto, request.user, serializer.validated_data["producto_id"])
 
         resultados = RuleEngineService.evaluar_producto(producto)
         return Response({"resultados": resultados})
@@ -90,7 +79,7 @@ class EvaluarPedidoWebView(APIView):
 
         serializer = EvaluarPedidoInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        pedido = get_object_or_404(PedidoWeb, pk=serializer.validated_data["pedido_web_id"])
+        pedido = get_scoped_object(PedidoWeb, request.user, serializer.validated_data["pedido_web_id"])
 
         resultados = RuleEngineService.evaluar_pedido_web(pedido)
         return Response({"resultados": resultados})

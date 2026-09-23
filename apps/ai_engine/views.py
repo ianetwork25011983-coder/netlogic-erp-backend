@@ -1,4 +1,3 @@
-from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -19,7 +18,7 @@ class ProyeccionDemandaView(APIView):
         producto_id = request.query_params.get("producto")
         if not producto_id:
             return Response({"detail": "El parámetro 'producto' es obligatorio."}, status=status.HTTP_400_BAD_REQUEST)
-        producto = get_object_or_404(Producto, pk=producto_id)
+        producto = get_scoped_object(Producto, request.user, producto_id)
 
         meses_adelante = int(request.query_params.get("meses_adelante", 1))
         return Response({
@@ -38,7 +37,7 @@ class SugerirStockMinMaxView(APIView):
         producto_id = request.query_params.get("producto")
         if not producto_id:
             return Response({"detail": "El parámetro 'producto' es obligatorio."}, status=status.HTTP_400_BAD_REQUEST)
-        producto = get_object_or_404(Producto, pk=producto_id)
+        producto = get_scoped_object(Producto, request.user, producto_id)
 
         lead_time = int(request.query_params.get("lead_time_dias", 7))
         return Response(InventoryAIService.sugerir_stock_minimo_maximo(producto, lead_time_dias=lead_time))
@@ -102,10 +101,10 @@ class GenerarOrdenCompraSugeridaView(APIView):
         from apps.companies.models import Sucursal
         from apps.suppliers.models import Proveedor
 
-        sucursal = get_object_or_404(Sucursal, pk=request.data.get("sucursal"))
+        sucursal = get_scoped_object(Sucursal, request.user, request.data.get("sucursal"))
         proveedor = None
         if request.data.get("proveedor"):
-            proveedor = get_object_or_404(Proveedor, pk=request.data["proveedor"])
+            proveedor = get_scoped_object(Proveedor, request.user, request.data["proveedor"])
 
         ordenes = InventoryAIService.generar_orden_compra_sugerida(
             _get_empresa(request), sucursal, request.user, proveedor=proveedor

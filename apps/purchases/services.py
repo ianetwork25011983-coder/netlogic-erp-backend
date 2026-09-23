@@ -16,6 +16,8 @@ from django.utils import timezone
 
 from apps.inventory.services import InventoryService
 
+from apps.companies.models import Secuencia
+
 from .models import (
     Cotizacion,
     OrdenCompra,
@@ -31,23 +33,15 @@ class PurchaseError(Exception):
 
 class PurchaseService:
     # ------------------------------------------------------------------
-    # Numeración correlativa simple por modelo/empresa.
+    # Numeración correlativa por empresa (ver companies.Secuencia)
     # ------------------------------------------------------------------
     @staticmethod
-    def _siguiente_numero(modelo, empresa, prefijo):
-        ultimo = modelo.objects.filter(empresa=empresa).order_by("-id").first()
-        siguiente = (ultimo.id + 1) if ultimo else 1
-        return f"{prefijo}-{empresa.id:03d}-{siguiente:06d}"
+    def generar_numero_orden_compra(empresa):
+        return Secuencia.siguiente(empresa, Secuencia.CLAVE_ORDEN_COMPRA)
 
-    @classmethod
-    def generar_numero_orden_compra(cls, empresa):
-        return cls._siguiente_numero(OrdenCompra, empresa, "OC")
-
-    @classmethod
-    def generar_numero_recepcion(cls, empresa_id):
-        ultimo = RecepcionCompra.objects.order_by("-id").first()
-        siguiente = (ultimo.id + 1) if ultimo else 1
-        return f"REC-{siguiente:06d}"
+    @staticmethod
+    def generar_numero_recepcion(empresa):
+        return Secuencia.siguiente(empresa, Secuencia.CLAVE_RECEPCION)
 
     # ------------------------------------------------------------------
     # Comparación de cotizaciones (Módulo 9: "Comparar Proveedores, Costos, Plazos, Historial")
@@ -131,7 +125,7 @@ class PurchaseService:
         recepcion = RecepcionCompra.objects.create(
             orden_compra=orden_compra,
             deposito=deposito,
-            numero=cls.generar_numero_recepcion(orden_compra.empresa_id),
+            numero=cls.generar_numero_recepcion(orden_compra.empresa),
             usuario=usuario,
             observaciones=observaciones,
         )

@@ -1,5 +1,7 @@
-from rest_framework import filters, permissions, viewsets
 from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import filters, permissions, viewsets
+
+from apps.accounts.scoping import EmpresaScopedQuerysetMixin
 
 from .models import Categoria, Impuesto, Lote, Marca, Producto, ProductoComponente, Serie, UnidadMedida
 from .serializers import (
@@ -15,24 +17,13 @@ from .serializers import (
 )
 
 
-class ScopedToEmpresaMixin:
-    empresa_lookup = "empresa"
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        if user.is_superuser:
-            return qs
-        return qs.filter(**{self.empresa_lookup: user.empresa})
-
-
-class MarcaViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class MarcaViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Marca.objects.select_related("empresa")
     serializer_class = MarcaSerializer
     permission_classes = [permissions.IsAuthenticated]
 
 
-class CategoriaViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class CategoriaViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Categoria.objects.select_related("empresa", "parent")
     serializer_class = CategoriaSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -50,7 +41,7 @@ class ImpuestoViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
 
-class ProductoViewSet(ScopedToEmpresaMixin, viewsets.ModelViewSet):
+class ProductoViewSet(EmpresaScopedQuerysetMixin, viewsets.ModelViewSet):
     queryset = Producto.objects.select_related(
         "empresa", "marca", "categoria", "proveedor_principal",
         "unidad_medida", "impuesto", "moneda_costo", "moneda_precio",

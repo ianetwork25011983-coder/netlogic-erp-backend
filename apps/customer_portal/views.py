@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.db.models import Sum
 from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status
 from rest_framework.response import Response
@@ -183,7 +184,11 @@ class PortalCrearPedidoView(APIView):
         cliente = request.user.cliente
         sucursal = get_object_or_404(Sucursal, pk=data["sucursal"], empresa=cliente.empresa)
         lista_precio = get_object_or_404(ListaPrecio, pk=data["lista_precio"], empresa=cliente.empresa)
-        deposito_reserva = get_object_or_404(Deposito, pk=data["deposito_reserva"])
+        # El depósito debe ser de la empresa del cliente: si no, un usuario del
+        # portal podría reservar stock en el depósito de otra empresa.
+        deposito_reserva = get_object_or_404(
+            Deposito, pk=data["deposito_reserva"], sucursal__empresa=cliente.empresa
+        )
 
         try:
             pedido = OrderService.crear_pedido(
@@ -253,7 +258,9 @@ class PortalEstadoCuentaView(APIView):
             estado=DocumentoVenta.ESTADO_EMITIDA, saldo_pendiente__gt=0,
         ).order_by("fecha_vencimiento")
 
-        saldo_total = sum((f.saldo_pendiente for f in facturas_pendientes), Decimal("0"))
+        saldo_total = facturas_pendientes.aggregate(
+            total=Sum("saldo_pendiente")
+        )["total"] or Decimal("0")
 
         return Response({
             "saldo_total_pendiente": saldo_total,

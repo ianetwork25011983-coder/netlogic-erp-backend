@@ -1,8 +1,12 @@
-from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts.scoping import (
+    EmpresaScopedQuerysetMixin,
+    get_scoped_object,
+    get_scoped_object_or_none,
+)
 from apps.companies.models import Deposito, Empresa, PuntoVenta, Sucursal
 from apps.customers.models import Cliente
 
@@ -16,7 +20,7 @@ from .serializers import (
 from .services import BillingError, BillingService
 
 
-class DocumentoVentaViewSet(viewsets.ReadOnlyModelViewSet):
+class DocumentoVentaViewSet(EmpresaScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """Lectura: los documentos se crean exclusivamente vía BillingService.emitir_documento()."""
 
     queryset = DocumentoVenta.objects.select_related(
@@ -25,13 +29,6 @@ class DocumentoVentaViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = DocumentoVentaSerializer
     permission_classes = [permissions.IsAuthenticated]
     filterset_fields = ["tipo_documento", "estado", "cliente", "condicion_venta"]
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        if not user.is_superuser:
-            qs = qs.filter(empresa=user.empresa)
-        return qs
 
 
 class EmitirDocumentoVentaView(APIView):
@@ -44,16 +41,20 @@ class EmitirDocumentoVentaView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        empresa = get_object_or_404(Empresa, pk=data["empresa"])
-        sucursal = get_object_or_404(Sucursal, pk=data["sucursal"])
-        punto_venta = get_object_or_404(PuntoVenta, pk=data["punto_venta"])
-        cliente = get_object_or_404(Cliente, pk=data["cliente"])
-        deposito_salida = None
-        if data.get("deposito_salida"):
-            deposito_salida = get_object_or_404(Deposito, pk=data["deposito_salida"])
-        documento_referencia = None
-        if data.get("documento_referencia"):
-            documento_referencia = get_object_or_404(DocumentoVenta, pk=data["documento_referencia"])
+        user = request.user
+        empresa = get_scoped_object(Empresa, user, data["empresa"])
+        # Sucursal, punto de venta y depósito se resuelven DENTRO de la empresa
+        # elegida, no solo dentro del tenant: emitir con el punto de venta de
+        # otra sucursal rompería la correlatividad del timbrado.
+        sucursal = get_scoped_object(Sucursal, user, data["sucursal"], empresa=empresa)
+        punto_venta = get_scoped_object(PuntoVenta, user, data["punto_venta"], sucursal=sucursal)
+        cliente = get_scoped_object(Cliente, user, data["cliente"], empresa=empresa)
+        deposito_salida = get_scoped_object_or_none(
+            Deposito, user, data.get("deposito_salida"), sucursal__empresa=empresa
+        )
+        documento_referencia = get_scoped_object_or_none(
+            DocumentoVenta, user, data.get("documento_referencia"), empresa=empresa
+        )
 
         try:
             documento = BillingService.emitir_documento(
@@ -79,8 +80,7 @@ class AnularDocumentoVentaView(APIView):
         serializer = AnularDocumentoInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        qs = DocumentoVenta.objects.all() if request.user.is_superuser else DocumentoVenta.objects.filter(empresa=request.user.empresa)
-        documento = get_object_or_404(qs, pk=documento_id)
+        documento = get_scoped_object(DocumentoVenta, request.user, documento_id)
 
         try:
             documento = BillingService.anular_documento(documento, serializer.validated_data["motivo"], request.user)
@@ -100,12 +100,14 @@ class ConvertirPresupuestoView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        qs = DocumentoVenta.objects.all() if request.user.is_superuser else DocumentoVenta.objects.filter(empresa=request.user.empresa)
-        presupuesto = get_object_or_404(qs, pk=documento_id)
-        punto_venta = get_object_or_404(PuntoVenta, pk=data["punto_venta"])
-        deposito_salida = None
-        if data.get("deposito_salida"):
-            deposito_salida = get_object_or_404(Deposito, pk=data["deposito_salida"])
+        user = request.user
+        presupuesto = get_scoped_object(DocumentoVenta, user, documento_id)
+        punto_venta = get_scoped_object(
+            PuntoVenta, user, data["punto_venta"], sucursal__empresa=presupuesto.empresa
+        )
+        deposito_salida = get_scoped_object_or_none(
+            Deposito, user, data.get("deposito_salida"), sucursal__empresa=presupuesto.empresa
+        )
 
         try:
             factura = BillingService.convertir_presupuesto_a_factura(
@@ -125,6 +127,5 @@ class DesgloseImpuestosView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, documento_id):
-        qs = DocumentoVenta.objects.all() if request.user.is_superuser else DocumentoVenta.objects.filter(empresa=request.user.empresa)
-        documento = get_object_or_404(qs, pk=documento_id)
+        documento = get_scoped_object(DocumentoVenta, request.user, documento_id)
         return Response(documento.desglose_impuestos())
