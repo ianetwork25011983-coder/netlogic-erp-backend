@@ -142,6 +142,16 @@ STATICFILES_DIRS = [BASE_DIR / "static"]
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
+# Publicación bajo un prefijo de URL (ej. URL_PREFIX=/erp detrás de nginx, que
+# quita el prefijo antes de pasar la petición). Sin la variable no cambia nada.
+_URL_PREFIX = config("URL_PREFIX", default="").rstrip("/")
+if _URL_PREFIX:
+    FORCE_SCRIPT_NAME = _URL_PREFIX
+    STATIC_URL = f"{_URL_PREFIX}/static/"
+    MEDIA_URL = f"{_URL_PREFIX}/media/"
+    SESSION_COOKIE_PATH = f"{_URL_PREFIX}/"
+    CSRF_COOKIE_PATH = f"{_URL_PREFIX}/"
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # --- DRF + JWT ---
