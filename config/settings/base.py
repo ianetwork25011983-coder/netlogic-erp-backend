@@ -150,6 +150,9 @@ if _URL_PREFIX:
     STATIC_URL = f"{_URL_PREFIX}/static/"
     MEDIA_URL = f"{_URL_PREFIX}/media/"
     SESSION_COOKIE_PATH = f"{_URL_PREFIX}/"
+    # Nombre propio: varias apps comparten dominio y una cookie 'sessionid' de otra app
+    # (con Path=/) pisaría a esta y la sesión se perdería justo después del login.
+    SESSION_COOKIE_NAME = f"{_URL_PREFIX.strip('/').replace('/', '_')}_sessionid"
     CSRF_COOKIE_PATH = f"{_URL_PREFIX}/"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
