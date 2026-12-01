@@ -1,7 +1,7 @@
 """
-Carga datos de prueba para TODOS los modulos del ERP Netlogic.
+Carga datos de prueba para TODOS los modulos del ERP.
 
-Prerequisito: haber corrido seed_netlogic primero.
+Prerequisito: haber corrido seed_empresa_demo primero.
 
 Uso:
     python manage.py seed_demo
@@ -24,7 +24,7 @@ User = get_user_model()
 
 
 class Command(BaseCommand):
-    help = "Carga datos demo para todos los modulos (requiere seed_netlogic previo)"
+    help = "Carga datos demo para todos los modulos (requiere seed_empresa_demo previo)"
 
     def handle(self, *args, **options):
         self.stdout.write(self.style.MIGRATE_HEADING("=== Seed Demo - Todos los modulos ==="))
@@ -54,7 +54,7 @@ class Command(BaseCommand):
         from apps.companies.models import Empresa
         emp = Empresa.objects.filter(ruc="80061234-5").first()
         if not emp:
-            self.stdout.write(self.style.ERROR("Empresa Netlogic no encontrada. Correr seed_netlogic primero."))
+            self.stdout.write(self.style.ERROR("Empresa demo no encontrada. Correr seed_empresa_demo primero."))
             raise RuntimeError("Empresa no encontrada")
         return emp
 

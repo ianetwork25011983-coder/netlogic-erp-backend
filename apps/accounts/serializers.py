@@ -16,7 +16,9 @@ def issue_tokens_for_user(user):
 
 
 class LoginSerializer(serializers.Serializer):
-    email = serializers.EmailField()
+    # CharField y no EmailField: el login busca por email, pero se admiten usuarios
+    # cuyo identificador no tiene formato de email (ej. el usuario demo `admin`).
+    email = serializers.CharField()
     password = serializers.CharField(write_only=True, trim_whitespace=False)
 
     def validate(self, attrs):

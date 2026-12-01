@@ -10,7 +10,7 @@ Empresas:
   3. Supermercado La Plaza S.A.   -> admin.plaza@erptest.py     / Admin1234!
   4. Agro Field S.R.L.             -> admin.agro@erptest.py      / Admin1234!
 
-Prerequisito: correr seed_netlogic primero (crea monedas, impuestos, unidades globales).
+Prerequisito: correr seed_empresa_demo primero (crea monedas, impuestos, unidades globales).
 Uso:
     python manage.py seed_multiempresa
 """
@@ -45,36 +45,36 @@ class Command(BaseCommand):
         self._impuestos = self._ensure_impuestos()
         self._unidades = self._ensure_unidades()
 
-        self._seed_netlogic_user()
+        self._seed_demo_user()
         self._seed_ferreteria()
         self._seed_electrico()
         self._seed_supermercado()
         self._seed_agro()
 
         self.stdout.write("\nCredenciales de acceso:")
-        self.stdout.write("  0) Netlogic TI : admin.netlogic@erptest.py  / Admin1234!")
+        self.stdout.write("  0) Empresa Demo : admin.demo@erptest.py  / Admin1234!")
         self.stdout.write("  1) Ferreteria  : admin.ferreteria@erptest.py / Admin1234!")
         self.stdout.write("  2) Electrico   : admin.electro@erptest.py   / Admin1234!")
         self.stdout.write("  3) Supermercado: admin.plaza@erptest.py     / Admin1234!")
         self.stdout.write("  4) Agro        : admin.agro@erptest.py      / Admin1234!")
 
     # ─────────────────────────────────────────────────────────────────────────
-    # 0. NETLOGIC (empresa de TI creada por seed_netlogic)
+    # 0. Empresa demo (creada por seed_empresa_demo)
     #    Solo crea el usuario admin dedicado; los datos ya existen.
     # ─────────────────────────────────────────────────────────────────────────
-    def _seed_netlogic_user(self):
-        self.stdout.write(self.style.MIGRATE_HEADING("\n--- 0. Netlogic S.A. (TI) ---"))
+    def _seed_demo_user(self):
+        self.stdout.write(self.style.MIGRATE_HEADING("\n--- 0. Empresa Demo S.A. ---"))
         from apps.companies.models import Empresa, Sucursal
         emp = Empresa.objects.filter(ruc="80061234-5").first()
         if not emp:
-            self.stdout.write("  [WARN] Empresa Netlogic no encontrada. Correr seed_netlogic primero.")
+            self.stdout.write("  [WARN] Empresa demo no encontrada. Correr seed_empresa_demo primero.")
             return
         suc = Sucursal.objects.filter(empresa=emp, es_casa_matriz=True).first()
         if suc:
             user, created = User.objects.get_or_create(
-                email="admin.netlogic@erptest.py",
+                email="admin.demo@erptest.py",
                 defaults=dict(
-                    first_name="Admin", last_name="Netlogic",
+                    first_name="Admin", last_name="Demo",
                     empresa=emp, is_active=True, is_staff=True,
                     must_change_password=False,
                 ),
@@ -87,9 +87,9 @@ class Command(BaseCommand):
                     user.empresa = emp
                     user.save(update_fields=["empresa"])
             user.sucursales.add(suc)
-            self.stdout.write(f"  [OK] Netlogic: usuario admin.netlogic@erptest.py {'creado' if created else 'actualizado'}")
+            self.stdout.write(f"  [OK] Empresa Demo: usuario admin.demo@erptest.py {'creado' if created else 'actualizado'}")
         else:
-            self.stdout.write("  [WARN] Sin sucursal en Netlogic")
+            self.stdout.write("  [WARN] Sin sucursal en Empresa Demo")
 
     # ─────────────────────────────────────────────────────────────────────────
     # OBJETOS GLOBALES (compartidos entre tenants, sin FK de empresa)

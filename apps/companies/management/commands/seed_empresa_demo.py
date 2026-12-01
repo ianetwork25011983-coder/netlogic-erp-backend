@@ -1,13 +1,13 @@
 """
-Carga datos de prueba para el tenant Netlogic.
+Carga datos de prueba para la empresa demo (Empresa Demo S.A.).
 
 Uso:
-    python manage.py seed_netlogic
-    python manage.py seed_netlogic --reset   # borra y recrea todo
+    python manage.py seed_empresa_demo
+    python manage.py seed_empresa_demo --reset   # borra y recrea todo
 
 Los datos son idempotentes: si ya existen (por codigo/RUC unico) se
 omiten sin error. Asigna automaticamente al primer superusuario
-encontrado a la empresa Netlogic.
+encontrado a la empresa demo.
 """
 from decimal import Decimal
 
@@ -19,7 +19,7 @@ User = get_user_model()
 
 
 class Command(BaseCommand):
-    help = "Carga datos de prueba para el tenant Netlogic"
+    help = "Carga datos de prueba para la empresa demo"
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -29,7 +29,7 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        self.stdout.write(self.style.MIGRATE_HEADING("=== Seed Netlogic ==="))
+        self.stdout.write(self.style.MIGRATE_HEADING("=== Seed empresa demo ==="))
         try:
             with transaction.atomic():
                 self._run(reset=options["reset"])
@@ -74,13 +74,13 @@ class Command(BaseCommand):
         empresa, created = Empresa.objects.get_or_create(
             ruc="80061234-5",
             defaults=dict(
-                razon_social="Netlogic S.A.",
-                nombre_comercial="Netlogic",
+                razon_social="Empresa Demo S.A.",
+                nombre_comercial="Empresa Demo",
                 tipo_contribuyente="JURIDICA",
                 moneda_default=pyg,
                 direccion="Av. Espana 2345, Asuncion, Paraguay",
                 telefono="021-444-555",
-                email="ventas@netlogic.com.py",
+                email="ventas@empresademo.com.py",
                 timbrado_numero="12345678",
             ),
         )
@@ -201,7 +201,7 @@ class Command(BaseCommand):
         marcas_nombres = [
             "HP", "Dell", "Lenovo", "Cisco", "Samsung",
             "Logitech", "TP-Link", "Kingston", "LG", "APC",
-            "Western Digital", "ASUS", "Epson", "Seagate", "Netlogic",
+            "Western Digital", "ASUS", "Epson", "Seagate", "Marca Propia",
         ]
         self._marcas = {}
         for nombre in marcas_nombres:
@@ -414,10 +414,10 @@ class Command(BaseCommand):
              Decimal("480000"), Decimal("650000"), 5, 20),
             # Cableado
             ("CAB-UTP-MT", "Cable UTP Cat6 Gris (precio por metro)",
-             M["Netlogic"], C["Cableado Estructurado"], P["TechSource"], mt, iva10,
+             M["Marca Propia"], C["Cableado Estructurado"], P["TechSource"], mt, iva10,
              Decimal("6000"), Decimal("8500"), 100, 2000),
             ("CAB-HDMI", "Cable HDMI 2.0 4K 1.8m",
-             M["Netlogic"], C["Cableado Estructurado"], P["TechSource"], un, iva10,
+             M["Marca Propia"], C["Cableado Estructurado"], P["TechSource"], un, iva10,
              Decimal("45000"), Decimal("65000"), 15, 60),
             # Almacenamiento
             ("SSD-KG-480", "SSD Kingston A400 480GB SATA",
@@ -458,13 +458,13 @@ class Command(BaseCommand):
              Decimal("80000"), Decimal("120000"), 0, 0),
             # Licencias
             ("LIC-WIN11-PRO", "Licencia Windows 11 Pro OEM",
-             M["Netlogic"], C["Software y Licencias"], None, lic, iva5,
+             M["Marca Propia"], C["Software y Licencias"], None, lic, iva5,
              Decimal("850000"), Decimal("1100000"), 5, 20),
             ("LIC-OFF365", "Licencia Microsoft 365 Business Basic 1 anio",
-             M["Netlogic"], C["Software y Licencias"], None, lic, iva5,
+             M["Marca Propia"], C["Software y Licencias"], None, lic, iva5,
              Decimal("650000"), Decimal("880000"), 5, 20),
             ("LIC-ANTIV", "Licencia Antivirus ESET NOD32 1 PC 1 anio",
-             M["Netlogic"], C["Software y Licencias"], None, lic, iva5,
+             M["Marca Propia"], C["Software y Licencias"], None, lic, iva5,
              Decimal("120000"), Decimal("175000"), 10, 40),
         ]
 
@@ -566,7 +566,7 @@ class Command(BaseCommand):
                         cantidad=Decimal(str(qty1)), costo_unitario=costo,
                         moneda_costo_code="PYG", usuario=admin,
                         documento_tipo="APERTURA",
-                        documento_referencia="SEED-NETLOGIC-2026",
+                        documento_referencia="SEED-DEMO-2026",
                         observaciones="Stock inicial - carga de datos de prueba",
                     )
                     movimientos += 1
@@ -581,7 +581,7 @@ class Command(BaseCommand):
                         cantidad=Decimal(str(qty2)), costo_unitario=costo,
                         moneda_costo_code="PYG", usuario=admin,
                         documento_tipo="APERTURA",
-                        documento_referencia="SEED-NETLOGIC-2026",
+                        documento_referencia="SEED-DEMO-2026",
                         observaciones="Stock inicial Shopping del Sol",
                     )
                     movimientos += 1
@@ -617,7 +617,7 @@ class Command(BaseCommand):
                 user.empresa = empresa
                 user.save(update_fields=["empresa"])
                 updated += 1
-        self.stdout.write(f"  [OK] Superusuarios asignados a Netlogic: {updated}")
+        self.stdout.write(f"  [OK] Superusuarios asignados a la empresa demo: {updated}")
         self.stdout.write(
             self.style.SUCCESS(
                 f"\n  Empresa: {empresa}\n"
